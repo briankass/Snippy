@@ -377,7 +377,7 @@ impl SnippyApp {
         let Some(target) = platform::work_area(cx, cy) else { return };
         let bar = platform::window_rect(h);
         let bar_area = bar.and_then(|[l, t, r, b]| platform::work_area((l + r) / 2, (t + b) / 2));
-        if bar_area == Some(target) && !self.bar_hidden_before_reveal() {
+        if bar_area == Some(target) && !self.bar_hidden_before_reveal() && !platform::is_ghosted() {
             return; // already on this monitor
         }
         let scale = Monitor::from_point(cx, cy).ok().and_then(|m| m.scale_factor().ok()).unwrap_or(1.0);
@@ -504,11 +504,14 @@ impl SnippyApp {
 impl SnippyApp {
     fn show_bar(&mut self, ctx: &egui::Context) {
         self.phase = Phase::Bar;
-        self.restore_main(ctx);
         if self.bar_hidden() {
-            ghost_main(ctx);
+            // Stay (or become) the off-screen ghost; the bar's spot is chosen when it's
+            // revealed.
+            self.saved_pos = None;
+            ghost_main(ctx, self.main_hwnd);
             return;
         }
+        self.restore_main(ctx);
         ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
@@ -573,19 +576,31 @@ impl SnippyApp {
 
     /// After a capture: put the window back where the bar was and restore the glass.
     fn restore_main(&mut self, ctx: &egui::Context) {
+        let ghosted = platform::is_ghosted();
+        let mut placed = false;
         if let Some((phys, points)) = self.saved_pos.take() {
             match (self.main_hwnd, phys) {
                 // Position *and* size in one step, so the desktop-sized window never
                 // flashes at the bar's spot.
                 (Some(h), Some(r)) => {
-                    platform::place_hwnd(h, r);
+                    placed = platform::place_hwnd(h, r);
                 }
                 _ => {
                     if let Some(p) = points {
                         ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(p));
+                        placed = true;
                     }
                 }
             }
+        }
+        if ghosted {
+            // Coming back from the off-screen ghost: back on screen (next to the pointer
+            // unless a saved spot was restored) with its glass, corners and border.
+            if !placed {
+                self.bring_bar_to_pointer();
+            }
+            platform::clear_ghosted();
+            self.overlay_unstyled = true;
         }
         if self.overlay_unstyled {
             self.overlay_unstyled = false;
@@ -708,7 +723,7 @@ impl SnippyApp {
         self.phase = Phase::Capturing;
         // Shrink to an invisible ghost (never truly hide: see `ghost_main`). On Windows the
         // window is excluded from capture anyway; elsewhere it's a single transparent pixel.
-        ghost_main(&ctx);
+        ghost_main(&ctx, self.main_hwnd);
 
         std::thread::spawn(move || {
             // Let the OS finish hiding us (and any fade animation), plus the user's delay.
@@ -1231,7 +1246,7 @@ fn main() -> eframe::Result<()> {
             cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(bar::bar_size(&app.settings)));
             let mut app = app;
             if app.bar_hidden() {
-                ghost_main(&cc.egui_ctx);
+                ghost_main(&cc.egui_ctx, app.main_hwnd);
             }
             // For testing: open an image straight in the editor.
             if let Some(img) = std::env::var_os("SNIPPY_OPEN_EDITOR").and_then(|p| image::open(p).ok()) {
@@ -1254,7 +1269,10 @@ fn app_icon() -> egui::IconData {
 ///
 /// Why not just hide it: eframe draws secondary windows (flyout, settings, overlays) from
 /// the main window's frame, and while the main window is hidden it can't *create* new ones.
-fn ghost_main(ctx: &egui::Context) {
+fn ghost_main(ctx: &egui::Context, hwnd: Option<platform::Hwnd>) {
+    if let Some(h) = hwnd {
+        platform::ghost(h);
+    }
     ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
     ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(false));
     ctx.send_viewport_cmd(egui::ViewportCommand::MousePassthrough(true));

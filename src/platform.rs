@@ -65,7 +65,7 @@ mod imp {
     use windows::Win32::Foundation::{ERROR_SUCCESS, HWND, POINT};
     use windows::Win32::Graphics::Dwm::{
         DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMSBT_NONE, DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
-        DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+        DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND,
     };
     use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST};
     use windows::Win32::System::Com::CoTaskMemFree;
@@ -137,6 +137,7 @@ mod imp {
             let _ = SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE);
             let _ = set_attr(h, DWMWA_USE_IMMERSIVE_DARK_MODE, &1u32);
             let _ = set_attr(h, DWMWA_WINDOW_CORNER_PREFERENCE, &DWMWCP_ROUND);
+            let _ = set_attr(h, DWMWA_BORDER_COLOR, &DWMWA_COLOR_DEFAULT); // undo `ghost`
 
             // Reset whatever was applied before (style can change at runtime).
             let _ = set_attr(h, DWMWA_SYSTEMBACKDROP_TYPE, &DWMSBT_NONE);
@@ -160,6 +161,31 @@ mod imp {
                     DwmExtendFrameIntoClientArea(h, &all).is_ok()
                 }
             }
+        }
+    }
+
+    const DWMWA_COLOR_DEFAULT: u32 = 0xFFFF_FFFF;
+    const DWMWA_COLOR_NONE: u32 = 0xFFFF_FFFE;
+
+    /// Makes the main window a true ghost while Snippy is hidden in the tray or capturing:
+    /// no glass, border or rounded corners (Windows 11 draws those even around a 1-pixel
+    /// window, which leaves a small dot), parked just outside every monitor.
+    /// `style_window` + placing the window undo it.
+    pub fn ghost(h: Hwnd) {
+        super::GHOSTED.store(true, std::sync::atomic::Ordering::Relaxed);
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+        };
+        let h = hwnd(h);
+        unsafe {
+            let _ = set_attr(h, DWMWA_SYSTEMBACKDROP_TYPE, &DWMSBT_NONE);
+            let _ = set_accent(h, ACCENT_DISABLED, 0);
+            let _ = DwmExtendFrameIntoClientArea(h, &MARGINS::default());
+            let _ = set_attr(h, DWMWA_WINDOW_CORNER_PREFERENCE, &DWMWCP_DONOTROUND);
+            let _ = set_attr(h, DWMWA_BORDER_COLOR, &DWMWA_COLOR_NONE);
+            let right = GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN);
+            let bottom = GetSystemMetrics(SM_YVIRTUALSCREEN) + GetSystemMetrics(SM_CYVIRTUALSCREEN);
+            let _ = SetWindowPos(h, None, right + 64, bottom + 64, 1, 1, SWP_NOACTIVATE | SWP_NOZORDER);
         }
     }
 
@@ -312,6 +338,7 @@ mod imp {
     pub fn style_window(_h: Hwnd, _backdrop: Backdrop) -> bool {
         false
     }
+    pub fn ghost(_h: Hwnd) {}
     pub fn work_area(_x: i32, _y: i32) -> Option<PxRect> {
         None
     }
@@ -348,9 +375,20 @@ mod imp {
 }
 
 pub use imp::{
-    find_window, known_folder, move_window, place_hwnd, place_window, prtsc_opens_snipping_tool, set_prtsc_opens_snipping_tool, refresh_startup_path, set_startup, startup_enabled, style_window,
+    find_window, ghost, known_folder, move_window, place_hwnd, place_window, prtsc_opens_snipping_tool, set_prtsc_opens_snipping_tool, refresh_startup_path, set_startup, startup_enabled, style_window,
     window_rect, work_area,
 };
+
+/// Set while the main window is a ghost (see `ghost`); cleared when it's brought back.
+static GHOSTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn is_ghosted() -> bool {
+    GHOSTED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn clear_ghosted() {
+    GHOSTED.store(false, std::sync::atomic::Ordering::Relaxed);
+}
 
 /// The native handle of eframe's main window.
 pub fn main_hwnd(cc: &eframe::CreationContext<'_>) -> Option<Hwnd> {
