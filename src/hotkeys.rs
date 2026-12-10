@@ -490,7 +490,7 @@ mod imp {
                 let host: Vec<u32> = procs.iter().filter(|(_, n)| n == "screenclippinghost.exe").map(|(p, _)| *p).collect();
                 if !host.is_empty() && !st::visible_windows_of(&host).is_empty() {
                     let outcome = if close {
-                        let n = host.iter().filter(|p| st::terminate(**p)).count();
+                        let n = host.iter().filter(|p| st::close_politely(**p)).count();
                         if n > 0 { "closed it" } else { "couldn't close it" }
                     } else if handled {
                         "left it (auto-close is off)"
@@ -506,7 +506,7 @@ mod imp {
                 // The Snipping Tool app: only if it started after the press.
                 for (pid, name) in procs.iter().filter(|(p, n)| n == "snippingtool.exe" && !before.contains(p)) {
                     let outcome = if close {
-                        if st::terminate(*pid) { "closed it" } else { "couldn't close it" }
+                        if st::close_politely(*pid) { "closed it" } else { "couldn't close it" }
                     } else {
                         "left it"
                     };

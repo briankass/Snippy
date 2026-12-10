@@ -277,6 +277,26 @@ pub mod snipping_tool {
         )
     }
 
+    /// Asks a program's visible windows to close (like clicking their X), and only if
+    /// one is still showing ~300 ms later ends the program. Returns whether it's gone.
+    pub fn close_politely(pid: u32) -> bool {
+        use windows::Win32::Foundation::{LPARAM as LP, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
+        let wins = visible_windows_of(&[pid]);
+        for &h in &wins {
+            unsafe {
+                let _ = PostMessageW(Some(HWND(h as *mut _)), WM_CLOSE, WPARAM(0), LP(0));
+            }
+        }
+        for _ in 0..6 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            if visible_windows_of(&[pid]).is_empty() {
+                return true;
+            }
+        }
+        terminate(pid)
+    }
+
     pub fn terminate(pid: u32) -> bool {
         unsafe {
             let Ok(h) = OpenProcess(PROCESS_TERMINATE, false, pid) else { return false };
